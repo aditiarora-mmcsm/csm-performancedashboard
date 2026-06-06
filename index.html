@@ -4221,10 +4221,12 @@ function onTargetsMonthChange() {
   STATE.workingMonth = document.getElementById('tgt-month-select').value;
   syncMonthSelects();
   renderTargetsPage();
+  loadProductBoxes(); // load month-specific product box data when month changes
 }
 function onAMBMonthChange() {
   STATE.workingMonth = document.getElementById('amb-month-select').value;
   syncMonthSelects();
+  loadProductBoxes(); // keep product boxes in sync with month
   renderAMBPipeline();
   renderTPNPipeline();
 }
@@ -6498,19 +6500,24 @@ function svgIcon(name, colorKey) {
 
 // localStorage helpers
 function getL1OKRs() {
-  try { return JSON.parse(localStorage.getItem('csm_l1_okrs')||'{}'); } catch { return {}; }
+  try {
+    // Per-month first; fall back to global so old saved data still shows
+    var perMonth = JSON.parse(localStorage.getItem('csm_l1_okrs_' + STATE.workingMonth) || 'null');
+    if (perMonth) return perMonth;
+    return JSON.parse(localStorage.getItem('csm_l1_okrs') || '{}');
+  } catch { return {}; }
 }
-function saveL1OKRs(d) { localStorage.setItem('csm_l1_okrs', JSON.stringify(d)); }
+function saveL1OKRs(d) { localStorage.setItem('csm_l1_okrs_' + STATE.workingMonth, JSON.stringify(d)); }
 
 function getL0Manual() {
-  try { return JSON.parse(localStorage.getItem('csm_l0_manual')||'{}'); } catch { return {}; }
+  try { return JSON.parse(localStorage.getItem('csm_l0_manual_' + STATE.workingMonth)||'{}'); } catch { return {}; }
 }
-function saveL0Manual(d) { localStorage.setItem('csm_l0_manual', JSON.stringify(d)); }
+function saveL0Manual(d) { localStorage.setItem('csm_l0_manual_' + STATE.workingMonth, JSON.stringify(d)); }
 
 function getSpocTargetsData() {
-  try { return JSON.parse(localStorage.getItem('csm_spoc_targets')||'{}'); } catch { return {}; }
+  try { return JSON.parse(localStorage.getItem('csm_spoc_targets_' + STATE.workingMonth)||'{}'); } catch { return {}; }
 }
-function saveSpocTargetsData(d) { localStorage.setItem('csm_spoc_targets', JSON.stringify(d)); }
+function saveSpocTargetsData(d) { localStorage.setItem('csm_spoc_targets_' + STATE.workingMonth, JSON.stringify(d)); }
 
 // localStorage for L0 current NR actuals
 function getL0Current() {
@@ -8348,11 +8355,21 @@ function getYrSpocTargetsData() { try { return JSON.parse(localStorage.getItem('
 function saveYrSpocTargetsData(d) { localStorage.setItem('csm_yr_spoc_targets', JSON.stringify(d)); }
 
 function calcYrL0AMB(l1) {
-  // Monthly AMB NR = Annual NTB AMB Target × Attribution% ÷ 12
-  return Math.round((parseNRInput(l1.amb_l1||'') * ((parseFloat(l1.amb_attr||'0')||0) / 100)) / 12);
+  // Annual AMB NR = Annual NTB AMB Target × Attribution%
+  return Math.round(parseNRInput(l1.amb_l1||'') * ((parseFloat(l1.amb_attr||'0')||0) / 100));
 }
-function calcYrL0TPN(l1) { return calcL0TPN(l1); }  // same formula
-function calcYrL0FAV(l1) { return calcL0FAV(l1); }  // same formula
+function calcYrL0TPN(l1) {
+  // Annual TPN NR = Total Annual Payout Count × NR/Count
+  const payoutCount = parseNRInput(l1.tpn_l1 || '');
+  const nrPerCount  = parseFloat(l1.tpn_nrpc || '0') || 0;
+  return Math.round((payoutCount * nrPerCount) / 100000) * 100000;
+}
+function calcYrL0FAV(l1) {
+  // Annual FAV NR = Total Annual FAV Validations × NR/Validation
+  const favValidations = parseNRInput(l1.fav_l1 || '');
+  const nrPerVal       = parseFloat(l1.fav_nrpv || '0') || 0;
+  return Math.round((favValidations * nrPerVal) / 100000) * 100000;
+}
 
 function renderYearlyTargetsPage() {
   const l1 = getYrL1OKRs();
@@ -8424,7 +8441,7 @@ function renderYearlyTargetsPage() {
         <div class="l0-box-dot" style="background:${b.color}"></div>
         <div class="l0-box-name" style="color:${b.color}">${b.key}</div>
       </div>
-      <div class="l0-nr-value">${b.value > 0 ? fmtINR(b.value, true) : '—'}</div>
+      <div class="l0-nr-value" id="ytgt-l0-val-${b.ckey}">${b.value > 0 ? fmtINR(b.value, true) : '—'}</div>
       <div class="l0-nr-label">NR Target (Yearly)</div>
       ${b.calc ? `<div class="l0-calc-note">${b.note}</div>` : `
         <div class="l0-box-input-row">
@@ -8644,12 +8661,27 @@ function onYrL1Input() {
   const ambV = calcYrL0AMB(l1);
   const tpnV = calcYrL0TPN(l1);
   const favV = calcYrL0FAV(l1);
+  // Update derived display in L1 section
   const ambEl = document.getElementById('ytgt-l1-amb-derived');
   const tpnEl = document.getElementById('ytgt-l1-tpn-derived');
   const favEl = document.getElementById('ytgt-l1-fav-derived');
   if (ambEl) ambEl.textContent = ambV > 0 ? fmtINR(ambV, true) : '—';
   if (tpnEl) tpnEl.textContent = tpnV > 0 ? fmtINR(tpnV, true) : '—';
   if (favEl) favEl.textContent = favV > 0 ? fmtINR(favV, true) : '—';
+  // Also update L0 OKR boxes live (without re-rendering inputs)
+  var yrL0m = getYrL0Manual();
+  var saasL0 = parseNRInput(yrL0m.saas||''), scL0 = parseNRInput(yrL0m.sc||''), othL0 = parseNRInput(yrL0m.others||'');
+  var l0Total = ambV + tpnV + favV + saasL0 + scL0 + othL0;
+  var _upd = function(id, v) { var el=document.getElementById(id); if(el) el.textContent = v>0?fmtINR(v,true):'—'; };
+  _upd('ytgt-l0-val-amb', ambV);
+  _upd('ytgt-l0-val-tpn', tpnV);
+  _upd('ytgt-l0-val-fav', favV);
+  // Update KPI total box if it exists
+  var kpiEl = document.getElementById('ytgt-kpi-row');
+  if (kpiEl) {
+    var totalEl = kpiEl.querySelector('.tgt-mirror-value');
+    if (totalEl && totalEl.closest('.tgt-mirror-card:first-child')) totalEl.textContent = l0Total>0?fmtINR(l0Total,true):'—';
+  }
 }
 function saveYrL1Inputs() {
   const l1 = {
@@ -19433,10 +19465,15 @@ function lookupTrackerMerchantName() {
   var mid = (document.getElementById('t-mid')||{}).value||'';
   mid = mid.trim();
   if (!mid) return;
-  var name = MID_NAME_MAP[mid];
+  // Exact match first, then case-insensitive fallback
+  var name = MID_NAME_MAP[mid] || MID_NAME_MAP[mid.toUpperCase()] || MID_NAME_MAP[mid.toLowerCase()];
   if (name) {
     var el = document.getElementById('t-name');
-    if (el && !el.value) el.value = name;
+    if (el) {
+      el.value = name;
+      el.style.background = '#F0FDF4';
+      setTimeout(function(){ if(el) el.style.background = ''; }, 1200);
+    }
   }
 }
 
